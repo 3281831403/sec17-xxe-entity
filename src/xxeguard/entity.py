@@ -104,7 +104,7 @@ def _declaration(raw):
             _fail()
         return ("internal", name, value)
     keyword = rest.split(None, 1)[0]
-    if keyword in ("SYSTEM", "PUBLIC"):
+    if keyword.lower() in ("system", "public"):
         return ("external", name, "")
     _fail()
 
@@ -145,7 +145,7 @@ def scan_markup(document):
     """Split the document into an internal subset and a body."""
     if not isinstance(document, str) or not 1 <= len(document) <= MAX_DOC or "\x00" in document:
         _fail()
-    text = document
+    text = document[1:] if document.startswith("\ufeff") else document
     index = 0
     while index < len(text) and text[index] in " \t\r\n":
         index += 1
@@ -153,14 +153,14 @@ def scan_markup(document):
     doctype = False
     header = ""
     body = text
-    if marker == "<!DOCTYPE":
+    if marker.lower() == "<!doctype":
         close = text.find("]>", index)
         if close < 0:
             _fail()
         header = text[index + 9 : close]
         body = text[close + 2 :]
         doctype = True
-    declarations = _declarations(text)
+    declarations = _declarations(header)
     entities = []
     external = False
     parameter = False
@@ -188,7 +188,7 @@ def scan_markup(document):
 
 def _decode_ncr(token):
     if token.startswith("x"):
-        return None
+        code = int(token[1:], 16)
     else:
         code = int(token)
     if code < 1 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
@@ -208,7 +208,7 @@ def normalize(scanned):
         _fail()
     entities = []
     seen = set()
-    for name, value in reversed(scanned["entities"]):
+    for name, value in scanned["entities"]:
         if not NAME.match(name) or len(value) > MAX_ENTITY_VALUE:
             _fail()
         if name in seen:
@@ -249,10 +249,10 @@ def _escape(text):
 def _entity_value(name, mapping, budget, counter, stack):
     if name in stack:
         raise _Rejection("expand", "entity_cycle")
-    if len(stack) > budget["max_depth"]:
+    if len(stack) >= budget["max_depth"]:
         raise _Rejection("expand", "expansion_budget")
     value, _ = _expand_body(mapping[name], mapping, budget, counter, stack + (name,), False)
-    counter[0] = len(value)
+    counter[0] += len(value)
     if counter[0] > budget["max_total"]:
         raise _Rejection("expand", "expansion_budget")
     return value
@@ -270,12 +270,10 @@ def _expand_body(text, mapping, budget, counter, stack=(), escape=False):
             if ref is not None:
                 name = ref.group(1)
                 if name not in mapping:
-                    out.append(ref.group(0))
-                    index = ref.end()
-                    continue
+                    raise _Rejection("expand", "unknown_entity")
                 references.append(name)
                 value = _entity_value(name, mapping, budget, counter, stack)
-                out.append(value)
+                out.append(_escape(value) if escape else value)
                 index = ref.end()
                 continue
             literal = NCR.match(text, index)
